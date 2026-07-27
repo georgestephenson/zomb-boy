@@ -19,7 +19,7 @@ wSpawnWY::          ds 2               ; the status screen shows position relati
 ; The tile the player has FULLY arrived on — lags the logical tile by one step
 ; while mid-walk (the logical tile jumps at step start; this catches up only when
 ; the step finishes). Zombie line-of-sight is tested against THIS so an encounter
-; only triggers once you've stepped onto the tile, Pokemon-style — not the instant
+; only triggers once you've stepped onto the tile, monster-battler-style — not the instant
 ; you begin the step (SyncSeen in player.asm updates it).
 wSeenWX::           ds 2
 wSeenWY::           ds 2
@@ -100,6 +100,10 @@ wScrX::             ds 1               ; scratch: on-screen sprite X
 wScrY::             ds 1               ; scratch: on-screen sprite Y
 wEnt::              ds ENT_SIZE        ; the entity currently being processed
 wZombies::          ds MAX_ZOMBIES * ENT_SIZE
+; Frames after a battle during which no new alert may fire, so a flee/loss isn't
+; instantly re-triggered while the player is still in the zombie's sight line.
+; (Placed after the pool so it doesn't shift the entity-scratch addresses.)
+wAlertGrace::       ds 1
 
 ; Survivor NPCs (same 16-byte entity struct; EO_PERSONA/EO_AFFIN in 13/14).
 SECTION "NPC State", WRAM0
@@ -326,6 +330,89 @@ sBag::              ds BAG_MAX * 2
 sOptMusic::         ds 1
 sOptSfx::           ds 1               ; save version 3: SFX on/off
 sChecksum::         ds 1               ; 8-bit sum of every byte above
+
+; Battle mode (turn-based combat screen) — see battle.asm. A dedicated scratch
+; region, fully cleared on EnterBattle so no stale fight leaks in (design 04 §6);
+; wBattleGuard is a $C5 canary the poison test asserts survives.
+SECTION "Battle State", WRAM0
+wBattleState::      ds 1               ; BS_*
+wBattleMenu::       ds 1               ; BM_MAIN / BM_FIGHT
+wBattleCursor::     ds 1               ; 0..3 (bit0 = col, bit1 = row)
+wBattleOutcome::    ds 1               ; BO_*
+wBattleEKind::      ds 1               ; EPK_* (which portrait table)
+wBattleEIdx::       ds 1               ; enemy portrait index
+wBattleFoe::        ds 1               ; zombie pool index to despawn on a win,
+                                       ; or $FF (survivor fight — nothing to remove)
+; Enemy stats (copied from the ZombieTable row on entry)
+wEnemyMaxHP::       ds 1
+wEnemyHP::          ds 1
+wEnemyATK::         ds 1
+wEnemyDEF::         ds 1
+wEnemyName::        ds 2               ; ptr to the enemy's name string
+; Free-moving crosshair (slice 2). wCrossX/Y are its SCREEN pixel position, set
+; each frame from wCrossPhase along the chosen orbit path (see wBattlePattern in
+; the Battle Foes section below).
+wCrossX::           ds 1               ; crosshair screen X (0..159)
+wBattleWeapon::     ds 1               ; weapon index chosen for the current lock
+wSkillCd::          ds SKILL_COUNT     ; per-skill cooldown counters
+wBattleMsgNext::    ds 1               ; BS_* to enter when the message is A'd
+; Message / menu paint buffer: composed in the logic phase, revealed to SCRN1
+; a few cells per frame (bounded) via the write queue.
+wBattleBox::        ds BATTLE_BOX_CELLS
+wBoxPos::           ds 1               ; next cell to paint (== CELLS: done)
+wBattleGuard::      ds 1               ; $C5 canary (see above)
+; VRAM write queue: logic fills (bounded), the battle VBlank path drains fully.
+wBattleQN::         ds 1
+wBattleQ::          ds BATTLEQ_CAP * 3 ; {addrHi, addrLo, value}
+
+; --- slice 2: the approaching-zombie arena (battle.asm) ---------------------
+; Up to MAX_FOES foes as one interleaved struct array (index 0 = the spotter /
+; lead). A zombie foe grows a TIER each enemy turn and only bites at
+; FOE_TIER_MAX; a survivor foe (drawn as the persona portrait) is always in
+; melee. wEnemy* above mirror the TARGETED foe for the shared HP-bar/tests.
+SECTION "Battle Foes", WRAM0
+wFoes::             ds MAX_FOES * FOE_STRUCT
+wFoeCount::         ds 1               ; foes on screen (slots in use)
+wFoeReserve::       ds 1               ; zombies still waiting behind — a slot that
+                                       ; empties pulls one in until this hits 0
+wFoeTarget::        ds 1               ; foe the last shot resolved against
+wEncBiome::         ds 1               ; BIOME_* where the fight started (backdrop)
+; Player combat values, derived from the real party stats (GetStat) once at
+; battle entry — the engine runs in the battle bank where the BANK[1] stat tables
+; aren't mapped, so they're cached here by the ROM0 entry trampoline instead.
+wPlyLevel::         ds 1               ; cached wPartyLevel[0] (foe levels track it)
+wPlyMelee::         ds 1               ; STR >> PLY_ATK_SHIFT (melee damage bonus)
+wPlyRanged::        ds 1               ; DEX >> PLY_ATK_SHIFT (ranged damage bonus)
+wPlyDef::           ds 1               ; IMM >> PLY_DEF_SHIFT (bite reduction)
+wPlyCrit::          ds 1               ; ACC >> PLY_CRIT_SHIFT (crit damage bonus)
+wBattleItemMap::    ds 4               ; the ITEM_* offered in each Item-menu slot
+wSeedTier::         ds 1               ; start tier passed to SeedFoeSlot
+; SeedFoeSlot / ScaleFoeStats scratch (Rand clobbers registers, so results park
+; in RAM between the random rolls and the struct write).
+wSeedIdx::          ds 1
+wSeedHP::           ds 1
+wSeedATK::          ds 1
+wSeedDEF::          ds 1
+wSeedLv1::          ds 1
+wCrossY::           ds 1               ; crosshair screen Y (wCrossX = screen X now)
+wCrossPhase::       ds 1               ; orbit phase (indexes the sine LUT)
+wBattlePattern::    ds 1               ; PAT_CIRCLE / PAT_FIGURE8 (chosen on entry)
+wFoeFlip::          ds 1               ; 0/1 walk-shuffle mirror frame
+wFoeFlipTimer::     ds 1               ; frames until the next mirror flip
+wArenaDirty::       ds 1               ; nonzero: repaint the arena this VBlank
+; FoeBox scratch — the on-screen tile rectangle of the foe being drawn/tested.
+wFoeBC::            ds 1               ; block col base (SCRN1 column)
+wFoeBR::            ds 1               ; block row base
+wFoeBW::            ds 1               ; width in tiles
+wFoeBH::            ds 1               ; height in tiles
+wFoeBHead::         ds 1               ; head rows (top band = crit on a hit)
+wFoeBOff::          ds 1               ; tier's first atlas tile (offset from FOE_ATLAS_BASE)
+wFoePalTmp::        ds 1               ; scratch: the foe's BG palette while painting
+wBiteAcc::          ds 1               ; scratch: melee damage summed over the enemy turn
+wHpSum::            ds 2               ; scratch: Σ foe HP (16-bit) for the overall bar
+wHpMax::            ds 2               ; scratch: Σ foe MAXHP (16-bit)
+wBattleXP::         ds 2               ; XP earned this fight (Σ level*XP_PER_LEVEL),
+                                       ; granted to the party on a win
 
 SECTION "HRAM Vars", HRAM
 hVBlankFlag::       ds 1               ; set by the VBlank IRQ

@@ -51,9 +51,15 @@ def read_live_pal(g, n=32):
     return out
 
 
+def read_bytes(g, name, n=32):
+    base = g.addr(name)
+    return [g.r8(base + i) for i in range(n)]
+
+
 def go_night(g):
     """Enter night at the very start so the main loop's own ticks apply the tint
-    (a poke + a separate tick(N) would shift the zombie-detection frame phase)."""
+    (a poke + a separate tick(N) would shift the zombie-detection frame phase,
+    and the battle entry below re-pins a zombie on a phase-sensitive schedule)."""
     g.pyboy.memory[g.addr("wClockH")] = 23
 
 
@@ -133,41 +139,46 @@ def test_no_retint_within_a_bucket(game):
 
 # --- the tint must survive the modes that leave the overworld ----------------
 # The tint lives in BG palette RAM 0..3. Menu and talk never touch those, so it
-# persists; the battle flash reloads the NEUTRAL palettes (LoadPalettes), so it
-# must invalidate the applied bucket to force a re-tint on return. These drive
-# each mode end-to-end and assert BG palette RAM still holds the night tint after.
+# persists; a battle takes them over (the white-flash intro, then the arena's own
+# palettes) and ExitBattleFinish restores the NEUTRAL ones, so the exit must
+# invalidate the applied bucket to force a re-tint on return. These drive each
+# mode end-to-end and assert BG palette RAM still holds the night tint after.
 
-import test_zombies as tz
+import test_battle as tb
 import test_talk as tt
 
 
 def test_tint_survives_battle(game):
-    """A zombie catching you runs the placeholder battle flash, which restores
-    neutral palettes. On return the world must be re-tinted, not left daytime."""
+    """A zombie catching you drops into MODE_BATTLE, whose exit restores neutral
+    palettes. Back in the overworld the world must be re-tinted, not left
+    daytime. Losing is the deterministic way out: a melee foe finishes a 1-HP
+    player (win needs the whole pack down, flee is a dice roll).
+
+    The battle takes palette RAM over, so there's no pre-battle snapshot to
+    compare against; instead assert the returned palettes are the computed NIGHT
+    tint (wTintPal) and not the neutral daytime ones (wNeutralPal). Without the
+    re-tint the world comes back neutral, which fails both halves."""
     g = game
-    go_night(g)                                # loop ticks below apply it
-    g.pyboy.memory[g.addr("wSwimming")] = 0
-    tz._clear_pool(g, "wZombies", tz.MAX_ZOMBIES)
-    tz._clear_pool(g, "wNPCs", tz.MAX_NPCS)
-    for nm in ("wPlayerWX", "wSeenWX"):
-        tz._w16(g, g.addr(nm), 0)
-    for nm in ("wPlayerWY", "wSeenWY"):
-        tz._w16(g, g.addr(nm), 0xFFFF)         # a clear charge lane (y = -1)
-    g.pyboy.memory[g.addr("wZombSpawnTimer")] = 200
-    for _ in range(6):                         # re-pin until detection (frame-phase)
-        tz._plant_zombie_facing_player(g, dist=3)
-        g.tick(1)
-        if g.r8("wGameMode") == tz.MODE_ALERT:
-            break
-    assert g.r8("wGameMode") == tz.MODE_ALERT, "zombie should spot the player"
-    night = read_live_pal(g)                    # night tint, live, pre-battle
-    assert g.r8("wDayBucket") == DN_NIGHT
-    for _ in range(300):                        # "!" beat -> charge -> battle -> overworld
-        g.tick(1)
-        if g.r8("wGameMode") == MODE_OVERWORLD:
-            break
+    go_night(g)                                 # entry's own ticks apply the tint
+    tb.enter_zombie_battle(g)
+    tb.set_foe(g, 0, "TIER", tb.FOE_TIER_MAX)   # a melee foe that can reach us
+    tb.set_foe(g, 0, "ATK", 40)                 # a solid bite
+    tb.poke(g, "wHP", 1)
+    tb.open_aim(g)
+    tb.aim_miss(g)                              # miss -> the foe gets its bite
+    tb.shoot(g)
+    tb.ack(g)                                   # miss line -> enemy turn
+    assert tb.wait_for(g, lambda: g.r8("wBattleOutcome") == tb.BO_LOSE, 120), \
+        "player at 1 HP should lose to the melee foe"
+    tb.ack(g)                                   # ack "YOU FELL" -> exit
+    assert tb.wait_for(g, lambda: g.r8("wGameMode") == MODE_OVERWORLD, 120), \
+        "the battle never returned to the overworld"
     g.tick(3)                                   # let the overworld re-tint
-    assert read_live_pal(g) == night, "battle left the world daytime (tint not re-applied)"
+    assert g.r8("wDayBucket") == DN_NIGHT
+    live = read_live_pal(g)
+    neutral = read_bytes(g, "wNeutralPal")
+    assert live != neutral, "battle left the world daytime (tint not re-applied)"
+    assert live == read_bytes(g, "wTintPal"), "returned palettes aren't the night tint"
 
 
 def test_tint_survives_menu(game):
