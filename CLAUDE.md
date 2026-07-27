@@ -378,7 +378,13 @@ scroll updates — so there's no seam or one-frame latency.
   `LoadPalettes` caches at boot *while the gfx bank is mapped* — so the BANK[1]
   compute code never switches banks (the ROM banking invariant: a banked routine
   must not map another bank while executing its own code). Menu/talk leave palettes
-  0..3 alone, so the tint persists across those modes with no re-apply. Lives in
+  0..3 alone, so the tint persists across those modes with no re-apply. **Battle
+  does not:** the white-flash intro and the arena take BG palettes 0..3 over, and
+  `ExitBattleFinish` puts the *neutral* ones back — so it writes `DN_INVALID` to
+  `wDayBucket` right after its `LoadPalettes`, and the overworld loop re-shades on
+  the next frame (otherwise the world stays daytime until the clock next crosses a
+  bucket boundary). It's the single battle exit path, so that one WRAM write covers
+  both entry points (a zombie's LOS and the talk "fight" outcome). Lives in
   ROMX `BANK[1]`. `test/integration/test_daynight.py` verifies the logic; the
   *look* is a human check on mGBA/hardware.
 

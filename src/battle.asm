@@ -1487,6 +1487,15 @@ ExitBattleFinish:
     call AddPlayerXP
 .noXP:
     call LoadPalettes
+    ; LoadPalettes just restored the NEUTRAL (daytime) BG palettes. If a day/night
+    ; tint was in effect, invalidate the applied bucket so the overworld loop's
+    ; UpdateDayNight re-shades on the next frame — otherwise the world stays
+    ; daytime after combat until the clock next crosses a bucket boundary. Just a
+    ; WRAM write (no bank needed); harmless on DMG, where UpdateDayNight no-ops.
+    ; This is the single exit path, so it covers both battle entry points (a
+    ; zombie catching you and the talk "fight" outcome).
+    ld a, DN_INVALID
+    ld [wDayBucket], a
     call ComputeCamLag
     call DrawEntities
     call WaitVBlank
